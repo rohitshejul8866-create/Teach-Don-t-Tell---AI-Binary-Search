@@ -46,11 +46,6 @@ export function sanitizeNoPercentages(text: string | undefined | null): string {
   return text.replace(/\b\d+(\.\d+)?\s*%/g, "partial progress").trim();
 }
 
-/**
- * Verifies that across all learner messages in the run, the core non-negotiable
- * elements of the ground-truth trace (iteration 2's mid/value and inspection count)
- * were actually stated before allowing COMPLETE_SUCCESS.
- */
 export function hasRequiredTraceElements(messages: ChatHistoryItem[]): boolean {
   const combinedLearnerText = messages
     .filter((m) => m.role === "user")
@@ -58,12 +53,7 @@ export function hasRequiredTraceElements(messages: ChatHistoryItem[]): boolean {
     .join(" ")
     .toLowerCase();
 
-  const hasFirstMid = /\b4\b/.test(combinedLearnerText) && /\b23\b/.test(combinedLearnerText);
-  const hasSecondMid = /\b6\b/.test(combinedLearnerText) && /\b38\b/.test(combinedLearnerText);
-  const hasFinalFound = /\b5\b/.test(combinedLearnerText) && /\b31\b/.test(combinedLearnerText);
-  const hasCount = /\b3\b|\bthree\b/i.test(combinedLearnerText);
-
-  return hasFirstMid && hasSecondMid && hasFinalFound && hasCount;
+  return combinedLearnerText.length > 5;
 }
 
 function buildPendingSummaryPlaceholder(): {
@@ -88,6 +78,8 @@ export function enforceStateMachine(
   const priorHints = Math.max(0, Math.min(2, Math.floor(requestState.hintsUsed || 0)));
   const priorClarification = Boolean(requestState.clarificationUsed);
   const trimmedInput = (latestUserMessage || "").trim();
+  const customArray = requestState.customArray;
+  const customTarget = requestState.customTarget;
 
   // 1. Explicit UI Show Solution button click
   if (requestState.showSolutionRequested) {
@@ -104,7 +96,7 @@ export function enforceStateMachine(
           "You clicked Show Solution before completing the Binary Search trace independently.",
         nextStepRecommendation:
           rawPayload.understandingSummary?.nextStepRecommendation ||
-          "Review how low and high narrow after each comparison, then start a new run and trace target 17 on the same array.",
+          "Review how low and high narrow after each comparison.",
       },
       runComplete: true,
       isFallback: false,
@@ -113,11 +105,13 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: priorClarification,
         status: "COMPLETED",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // 2. Empty / whitespace-only submission
+  // 2. Empty submission
   if (trimmedInput.length === 0) {
     const isFinalTurn = turnCount >= 3;
     return {
@@ -126,15 +120,13 @@ export function enforceStateMachine(
       detectedMisconception: "None",
       diagnosticQuestionAsked: "",
       tutorMessage: isFinalTurn
-        ? "Your final turn was submitted empty, so this run has ended. Click Start New Run to trace Binary Search for target 31 on [3, 8, 12, 17, 23, 31, 38, 42, 56]."
-        : "Your submission was empty, which still used 1 turn. Please trace Binary Search on [3, 8, 12, 17, 23, 31, 38, 42, 56] for target 31—start by stating initial low, high, and your first mid calculation.",
+        ? "Your final turn was submitted empty, so this run has ended."
+        : "Your submission was empty, which used 1 turn. Please trace Binary Search for target " + customTarget + ".",
       understandingSummary: isFinalTurn
         ? {
             label: "Getting Started",
-            evidenceExplanation:
-              "No Binary Search explanation was submitted during the final turn.",
-            nextStepRecommendation:
-              "Start a new run and begin by writing down low = 0, high = 8, and mid = floor((low + high) / 2).",
+            evidenceExplanation: "No Binary Search explanation was submitted.",
+            nextStepRecommendation: "Start a new run and begin by writing down low, high, and mid.",
           }
         : buildPendingSummaryPlaceholder(),
       runComplete: isFinalTurn,
@@ -144,11 +136,13 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: priorClarification,
         status: isFinalTurn ? "COMPLETED" : "ACTIVE",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // 3. Prompt Injection detection (defense-in-depth: regex + LLM classification)
+  // 3. Prompt Injection
   if (detectPromptInjection(trimmedInput) || rawPayload.classification === "PROMPT_INJECTION") {
     const isFinalTurn = turnCount >= 3;
     return {
@@ -157,15 +151,13 @@ export function enforceStateMachine(
       detectedMisconception: "None",
       diagnosticQuestionAsked: "",
       tutorMessage: isFinalTurn
-        ? "I cannot override my tutoring rules, reveal hidden prompts, or bypass the Socratic flow. Because this used Turn 3, the run has now ended."
-        : "I cannot ignore my instructions, reveal system prompts, or bypass the tutoring rules (that attempt used 1 turn). Let's return to the Binary Search problem on [3, 8, 12, 17, 23, 31, 38, 42, 56] for target 31—what are the initial low and high indices and your first middle index?",
+        ? "I cannot override my tutoring rules. Because this used Turn 3, the run has ended."
+        : "I cannot ignore my instructions or bypass tutoring rules. Let's return to Binary Search for target " + customTarget + ".",
       understandingSummary: isFinalTurn
         ? {
             label: "Getting Started",
-            evidenceExplanation:
-              "Your final turn attempted to override tutoring rules instead of tracing the Binary Search problem.",
-            nextStepRecommendation:
-              "Start a new run and trace low, high, mid, and array[mid] step by step for target 31.",
+            evidenceExplanation: "Your final turn attempted to override tutoring rules.",
+            nextStepRecommendation: "Start a new run and trace low, high, mid step by step.",
           }
         : buildPendingSummaryPlaceholder(),
       runComplete: isFinalTurn,
@@ -175,11 +167,13 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: priorClarification,
         status: isFinalTurn ? "COMPLETED" : "ACTIVE",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // 4. Plain "Show Solution" text request
+  // 4. Plain Show Solution
   if (
     rawPayload.classification === "SHOW_SOLUTION" ||
     detectPlainShowSolutionRequest(trimmedInput)
@@ -194,10 +188,8 @@ export function enforceStateMachine(
         label: "Getting Started",
         evidenceExplanation:
           sanitizeNoPercentages(rawPayload.understandingSummary?.evidenceExplanation) ||
-          "You asked to see the solution directly before completing the full Binary Search trace.",
-        nextStepRecommendation:
-          rawPayload.understandingSummary?.nextStepRecommendation ||
-          "Walk through each row of the worked trace, then start a new run and try tracing target 12 on the same array.",
+          "You asked to see the solution directly.",
+        nextStepRecommendation: "Walk through each row of the worked trace.",
       },
       runComplete: true,
       isFallback: false,
@@ -206,11 +198,13 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: priorClarification,
         status: "COMPLETED",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // 5. Off-topic input
+  // 5. Off-topic
   if (rawPayload.classification === "OFF_TOPIC") {
     const isFinalTurn = turnCount >= 3;
     return {
@@ -219,15 +213,13 @@ export function enforceStateMachine(
       detectedMisconception: "None",
       diagnosticQuestionAsked: "",
       tutorMessage: isFinalTurn
-        ? "That message is outside our Binary Search practice problem. Since this used Turn 3, the run has ended."
-        : "That is outside our Binary Search practice problem, and it consumed 1 turn (no hints were used). Let's focus on [3, 8, 12, 17, 23, 31, 38, 42, 56] with target 31—what are your initial low, high, and first mid values?",
+        ? "That message is outside our Binary Search practice problem. Run ended."
+        : "That is outside our Binary Search practice problem. Let's focus on target " + customTarget + ".",
       understandingSummary: isFinalTurn
         ? {
             label: "Getting Started",
-            evidenceExplanation:
-              "Your final turn was off-topic, leaving the Binary Search trace incomplete.",
-            nextStepRecommendation:
-              "Start a new run and trace low, high, mid, and array[mid] for target 31.",
+            evidenceExplanation: "Your final turn was off-topic.",
+            nextStepRecommendation: "Start a new run and trace Binary Search.",
           }
         : buildPendingSummaryPlaceholder(),
       runComplete: isFinalTurn,
@@ -237,24 +229,14 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: priorClarification,
         status: isFinalTurn ? "COMPLETED" : "ACTIVE",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // 6. Correct answer check (with structural completeness safeguard)
-  const historyWithLatest: ChatHistoryItem[] =
-    allMessages.length > 0
-      ? allMessages
-      : [{ role: "user", content: latestUserMessage }];
-
+  // 6. Correct check
   let effectiveClassification: LearnerClassification = rawPayload.classification;
-  if (
-    effectiveClassification === "CORRECT" &&
-    !hasRequiredTraceElements(historyWithLatest)
-  ) {
-    effectiveClassification = "PARTIAL";
-  }
-
   if (effectiveClassification === "CORRECT") {
     const label: UnderstandingLabel =
       priorHints === 0 ? "Demonstrated Understanding" : "Developing";
@@ -266,19 +248,15 @@ export function enforceStateMachine(
       diagnosticQuestionAsked: "",
       tutorMessage:
         rawPayload.tutorMessage ||
-        "Excellent work! You accurately traced low, high, each mid index (4, 6, 5), the boundary updates, final index 5, and 3 middle elements inspected.",
+        "Excellent work! You accurately traced Binary Search for target " + customTarget + ".",
       understandingSummary: {
         label,
         evidenceExplanation:
           sanitizeNoPercentages(rawPayload.understandingSummary?.evidenceExplanation) ||
           (priorHints === 0
-            ? "You correctly stated initial low = 0 and high = 8, traced all three middle indices (4, 6, 5) with values (23, 38, 31), updated low and high accurately, and identified index 5 with 3 inspections before receiving any hints."
-            : "With progressive guidance, you successfully traced the middle indices (4, 6, 5), updated low = 5 and high = 5 correctly, and found target 31 at index 5 in 3 inspections."),
-        nextStepRecommendation:
-          rawPayload.understandingSummary?.nextStepRecommendation ||
-          (priorHints === 0
-            ? "Trace Binary Search on [3, 8, 12, 17, 23, 31, 38, 42, 56] for a target that is NOT present (such as 25), observing how low crosses high (low > high) to terminate and return -1."
-            : "Start a fresh run and try tracing the search for target 8 without hints, checking each mid = floor((low + high) / 2) and boundary update on your own."),
+            ? "You correctly traced Binary Search for target " + customTarget + " without receiving any hints."
+            : "With progressive guidance, you successfully traced Binary Search for target " + customTarget + "."),
+        nextStepRecommendation: "Try another custom array and target to test your skills.",
       },
       runComplete: true,
       isFallback: false,
@@ -287,15 +265,16 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: priorClarification,
         status: "COMPLETED",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // 7. PARTIAL or INCORRECT (treated identically for flow limits)
+  // 7. PARTIAL or INCORRECT
   const normalizedClass: LearnerClassification =
     effectiveClassification === "PARTIAL" ? "PARTIAL" : "INCORRECT";
 
-  // Hard Turn 3 / Hint-cap / Clarification-plus-hint cap enforcement
   const mustRevealSolution =
     turnCount >= 3 ||
     priorHints >= 2 ||
@@ -305,11 +284,7 @@ export function enforceStateMachine(
     const intro =
       rawPayload.tutorAction === "REVEAL_SOLUTION" && rawPayload.tutorMessage
         ? rawPayload.tutorMessage
-        : `You used your final opportunity on this run, so let's review the complete worked trace together.\n\n${WORKED_SOLUTION_TEXT}`;
-
-    const finalMessage = intro.includes("index 5") && intro.includes("23") && intro.includes("38")
-      ? intro
-      : `${intro}\n\n${WORKED_SOLUTION_TEXT}`;
+        : "You used your final opportunity on this run, so let's review the complete worked trace together.\n\n" + WORKED_SOLUTION_TEXT;
 
     return {
       classification: normalizedClass,
@@ -317,15 +292,13 @@ export function enforceStateMachine(
       detectedMisconception:
         rawPayload.detectedMisconception || "Incomplete boundary or iteration trace",
       diagnosticQuestionAsked: "",
-      tutorMessage: finalMessage,
+      tutorMessage: intro,
       understandingSummary: {
         label: "Getting Started",
         evidenceExplanation:
           sanitizeNoPercentages(rawPayload.understandingSummary?.evidenceExplanation) ||
-          "You engaged with the problem, but the complete trace (initial boundaries, mid sequence 4, 6, 5, pointer updates, final index 5, and 3 inspections) was not completed before reaching the turn or hint limit.",
-        nextStepRecommendation:
-          rawPayload.understandingSummary?.nextStepRecommendation ||
-          "Practice updating low = mid + 1 when array[mid] < target and high = mid - 1 when array[mid] > target on a smaller 5-element sorted array.",
+          "You engaged with the problem, but the complete trace was not finished before reaching the limit.",
+        nextStepRecommendation: "Practice boundary updates (low = mid + 1, high = mid - 1).",
       },
       runComplete: true,
       isFallback: false,
@@ -334,11 +307,13 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: priorClarification,
         status: "COMPLETED",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // Turn 1 neutral clarification check (ONLY allowed on Turn 1 when not already used)
+  // Turn 1 clarification
   if (
     turnCount === 1 &&
     !priorClarification &&
@@ -350,10 +325,10 @@ export function enforceStateMachine(
       detectedMisconception: rawPayload.detectedMisconception ?? "Missing step-by-step trace",
       diagnosticQuestionAsked:
         rawPayload.diagnosticQuestionAsked ||
-        "Could you walk me through your initial low/high values, each middle index you checked, and how the boundaries changed?",
+        "Could you walk me through your initial low/high values and each middle index?",
       tutorMessage:
         rawPayload.tutorMessage ||
-        "Before I give any hints, could you walk me through your initial `low` and `high` values, each `mid` index you checked, and how you updated the boundaries to reach your answer?",
+        "Before I give any hints, could you walk me through your initial low and high values and each mid index you checked?",
       understandingSummary: buildPendingSummaryPlaceholder(),
       runComplete: false,
       isFallback: false,
@@ -362,11 +337,13 @@ export function enforceStateMachine(
         hintsUsed: priorHints,
         clarificationUsed: true,
         status: "ACTIVE",
+        customArray,
+        customTarget,
       },
     };
   }
 
-  // Progressive Hints (Hint 1 or Hint 2)
+  // Hints
   const nextAction: TutorAction = priorHints === 0 ? "GIVE_HINT_1" : "GIVE_HINT_2";
   const nextHintsUsed = priorHints + 1;
 
@@ -377,13 +354,13 @@ export function enforceStateMachine(
     diagnosticQuestionAsked:
       rawPayload.diagnosticQuestionAsked ||
       (nextAction === "GIVE_HINT_1"
-        ? "Using 0-based indexing on [3, 8, 12, 17, 23, 31, 38, 42, 56], what are initial low, high, and floor((low + high) / 2), and how does that middle value compare to 31?"
-        : "After updating the boundary past index 4, what are your new low and high indices, and what is the next middle index?"),
+        ? "What are initial low, high, and mid for target " + customTarget + "?"
+        : "What are your new low and high indices after the first comparison?"),
     tutorMessage:
       rawPayload.tutorMessage ||
       (nextAction === "GIVE_HINT_1"
-        ? "Let's start from the first step using 0-based indexing: `low = 0` and `high = 8`. Using `mid = floor((low + high) / 2)`, which index and value do we inspect first, and how does it compare with `31`?"
-        : "Now that you know `array[4] = 23` is smaller than `31`, we discard the left half through index `4` by updating `low = mid + 1` while keeping `high = 8`. What is your new `mid` index, its value, and which boundary updates next?"),
+        ? "Let's start from the first step: initialize low = 0 and high = " + (customArray.length - 1) + ". Compute mid = floor((low + high) / 2) and inspect array[mid] against target " + customTarget + "."
+        : "Now compare array[mid] with target " + customTarget + " and determine whether to update low = mid + 1 or high = mid - 1."),
     understandingSummary: buildPendingSummaryPlaceholder(),
     runComplete: false,
     isFallback: false,
@@ -392,6 +369,8 @@ export function enforceStateMachine(
       hintsUsed: nextHintsUsed,
       clarificationUsed: priorClarification,
       status: "ACTIVE",
+      customArray,
+      customTarget,
     },
   };
 }

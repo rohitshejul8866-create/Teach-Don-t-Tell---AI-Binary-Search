@@ -40,6 +40,8 @@ export interface TutorRequestState {
   hintsUsed: number; // Progressive hints given prior to this turn (0, 1, or 2)
   clarificationUsed: boolean; // Whether Turn 1 neutral clarification was used
   showSolutionRequested: boolean; // Explicit UI Show Solution trigger
+  customArray: number[];
+  customTarget: number;
 }
 
 export interface ChatHistoryItem {
@@ -60,6 +62,8 @@ export interface TutorApiResponse extends GeminiTutorPayload {
     hintsUsed: number;
     clarificationUsed: boolean;
     status: "ACTIVE" | "COMPLETED";
+    customArray: number[];
+    customTarget: number;
   };
 }
 
